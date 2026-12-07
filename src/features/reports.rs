@@ -55,13 +55,13 @@ async fn export(
             }
         }
         "payments" => {
-            let rows=sqlx::query("SELECT DATE_FORMAT(p.payment_date,'%Y-%m-%d') dt,st.nis,st.name,p.receipt_code,p.amount FROM payments p JOIN bills b ON b.bill_id=p.bill_id JOIN students st ON st.student_id=b.student_id WHERE p.status='verified' AND p.payment_date>=? AND p.payment_date<? ORDER BY p.payment_date").bind(start).bind(end).fetch_all(&s.pool).await?;
+            let rows=sqlx::query("SELECT DATE_FORMAT(p.payment_date,'%Y-%m-%d') dt,st.nisn,st.name,p.receipt_code,p.amount FROM payments p JOIN bills b ON b.bill_id=p.bill_id JOIN students st ON st.student_id=b.student_id WHERE p.status='verified' AND p.payment_date>=? AND p.payment_date<? ORDER BY p.payment_date").bind(start).bind(end).fetch_all(&s.pool).await?;
             lines.push("Date | NIS | Student | Receipt | Amount".into());
             for r in rows {
                 lines.push(format!(
                     "{} | {} | {} | {} | {}",
                     r.try_get::<String, _>("dt")?,
-                    r.try_get::<String, _>("nis")?,
+                    r.try_get::<String, _>("nisn")?,
                     r.try_get::<String, _>("name")?,
                     r.try_get::<Option<String>, _>("receipt_code")?
                         .unwrap_or_default(),
@@ -70,12 +70,12 @@ async fn export(
             }
         }
         "arrears" => {
-            let rows=sqlx::query("SELECT st.nis,st.name,st.class,b.bill_type,b.period,b.amount-COALESCE(p.paid,0) remaining,b.due_date FROM bills b JOIN students st ON st.student_id=b.student_id LEFT JOIN (SELECT bill_id,SUM(amount) paid FROM payments WHERE status='verified' GROUP BY bill_id) p ON p.bill_id=b.bill_id WHERE b.amount>COALESCE(p.paid,0) AND b.due_date<CURDATE() ORDER BY b.due_date").fetch_all(&s.pool).await?;
+            let rows=sqlx::query("SELECT st.nisn,st.name,st.class,b.bill_type,b.period,b.amount-COALESCE(p.paid,0) remaining,b.due_date FROM bills b JOIN students st ON st.student_id=b.student_id LEFT JOIN (SELECT bill_id,SUM(amount) paid FROM payments WHERE status='verified' GROUP BY bill_id) p ON p.bill_id=b.bill_id WHERE b.amount>COALESCE(p.paid,0) AND b.due_date<CURDATE() ORDER BY b.due_date").fetch_all(&s.pool).await?;
             lines.push("NIS | Student | Class | Bill | Period | Remaining | Due".into());
             for r in rows {
                 lines.push(format!(
                     "{} | {} | {} | {} | {} | {} | {}",
-                    r.try_get::<String, _>("nis")?,
+                    r.try_get::<String, _>("nisn")?,
                     r.try_get::<String, _>("name")?,
                     r.try_get::<String, _>("class")?,
                     r.try_get::<String, _>("bill_type")?,
@@ -97,7 +97,7 @@ async fn export(
                 ));
             }
         }
-        "budget_realization" => {
+        "budget_realization" | "budgets" => {
             let rows=sqlx::query("SELECT b.unit_name,b.activity_name,b.proposed_amount,COALESCE(SUM(e.amount),0) used FROM budgets b LEFT JOIN budget_details d ON d.budget_id=b.budget_id LEFT JOIN expenses e ON e.detail_id=d.detail_id AND e.expense_date>=? AND e.expense_date<? WHERE b.period=? AND b.status='approved' GROUP BY b.budget_id ORDER BY b.unit_name").bind(start).bind(end).bind(&period).fetch_all(&s.pool).await?;
             lines.push("Unit | Activity | Ceiling | Used".into());
             for r in rows {
@@ -128,7 +128,7 @@ async fn export(
     );
     Ok(response)
 }
-fn make_pdf(lines: &[String]) -> Vec<u8> {
+pub(crate) fn make_pdf(lines: &[String]) -> Vec<u8> {
     let pages: Vec<&[String]> = if lines.is_empty() {
         vec![&[]]
     } else {

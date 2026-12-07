@@ -22,12 +22,12 @@ use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};
 use utoipa::{Modify, OpenApi, ToSchema};
 use utoipa_swagger_ui::SwaggerUi;
 
-use crate::features::{budgets, cash, dashboard, payments, reports};
+use crate::features::{admin_users, budgets, cash, dashboard, payments, reports, students};
 
 // Documentation-only operations let Swagger group the same runtime API by authorization role.
 #[allow(dead_code)]
 mod role_docs {
-    #[utoipa::path(get, path="/api/payments/summary", tag="admin", tags=["kepala_sekolah"], params(("period"=String,Query)), responses((status=200,description="Payment summary")), security(("bearer_auth"=[])))]
+    #[utoipa::path(get, path="/api/payments/summary", tag="admin", tags=["kepala_sekolah"], params(("period"=Option<String>,Query)), responses((status=200,description="Payment summary")), security(("bearer_auth"=[])))]
     pub async fn payment_summary() {}
     #[utoipa::path(get, path="/api/bills", tag="admin", tags=["kepala_sekolah","siswa"], params(("search"=Option<String>,Query),("period"=Option<String>,Query),("status"=Option<String>,Query),("page"=Option<u64>,Query),("per_page"=Option<u64>,Query)), responses((status=200,description="Daftar tagihan; siswa hanya melihat tagihan sendiri")), security(("bearer_auth"=[])))]
     pub async fn bills_list() {}
@@ -35,10 +35,20 @@ mod role_docs {
     pub async fn bill_detail() {}
     #[utoipa::path(post, path="/api/bills/bulk", tag="admin", request_body=serde_json::Value, responses((status=200,description="Buat tagihan massal")), security(("bearer_auth"=[])))]
     pub async fn bills_bulk() {}
+    #[utoipa::path(get, path="/api/payments", tag="admin", tags=["kepala_sekolah","siswa"], params(("status"=Option<String>,Query),("bill_id"=Option<u64>,Query),("period"=Option<String>,Query),("search"=Option<String>,Query),("page"=Option<u64>,Query),("per_page"=Option<u64>,Query)), responses((status=200,description="Daftar riwayat pembayaran; siswa hanya melihat miliknya")), security(("bearer_auth"=[])))]
+    pub async fn payments_list() {}
     #[utoipa::path(post, path="/api/payments", tag="admin", request_body=serde_json::Value, responses((status=200,description="Catat pembayaran terverifikasi dan kuitansi")), security(("bearer_auth"=[])))]
     pub async fn payment_create() {}
+    #[utoipa::path(post, path="/api/payments/{payment_id}/decision", tag="admin", params(("payment_id"=u64,Path)), request_body=serde_json::Value, responses((status=200,description="Verifikasi atau tolak pembayaran pending")), security(("bearer_auth"=[])))]
+    pub async fn payment_decision() {}
     #[utoipa::path(get, path="/api/bills/{bill_id}/receipt", tag="admin", tags=["kepala_sekolah","siswa"], params(("bill_id"=u64,Path)), responses((status=200,description="Data kuitansi pembayaran")), security(("bearer_auth"=[])))]
     pub async fn receipt() {}
+    #[utoipa::path(get, path="/api/students", tag="admin", tags=["kepala_sekolah"], params(("class"=Option<String>,Query),("search"=Option<String>,Query),("page"=Option<u64>,Query),("per_page"=Option<u64>,Query)), responses((status=200,description="Daftar siswa beserta ringkasan tagihan")), security(("bearer_auth"=[])))]
+    pub async fn students_list() {}
+    #[utoipa::path(get, path="/api/classes", tag="admin", tags=["kepala_sekolah"], responses((status=200,description="Daftar kelas siswa")), security(("bearer_auth"=[])))]
+    pub async fn classes_list() {}
+    #[utoipa::path(get, path="/api/siswa/summary", tag="siswa", responses((status=200,description="Ringkasan tagihan siswa yang login")), security(("bearer_auth"=[])))]
+    pub async fn siswa_summary() {}
     #[utoipa::path(get, path="/api/cash/summary", tag="admin", tags=["kepala_sekolah"], params(("start_date"=String,Query),("end_date"=String,Query)), responses((status=200,description="Ringkasan buku kas")), security(("bearer_auth"=[])))]
     pub async fn cash_summary() {}
     #[utoipa::path(get, path="/api/categories", tag="admin", tags=["kepala_sekolah"], responses((status=200,description="Kategori kas")), security(("bearer_auth"=[])))]
@@ -51,28 +61,42 @@ mod role_docs {
     pub async fn proof() {}
     #[utoipa::path(get, path="/api/budgets", tag="admin", tags=["kepala_sekolah"], params(("activity"=Option<String>,Query),("unit"=Option<String>,Query),("status"=Option<String>,Query),("period"=Option<String>,Query)), responses((status=200,description="Daftar anggaran dan realisasi")), security(("bearer_auth"=[])))]
     pub async fn budgets_list() {}
+    #[utoipa::path(get, path="/api/budgets/approvals", tag="admin", tags=["kepala_sekolah"], params(("limit"=Option<u32>,Query),("decision"=Option<String>,Query)), responses((status=200,description="Riwayat persetujuan anggaran")), security(("bearer_auth"=[])))]
+    pub async fn budget_approvals() {}
+    #[utoipa::path(get, path="/api/budgets/{budget_id}", tag="admin", tags=["kepala_sekolah"], params(("budget_id"=u64,Path)), responses((status=200,description="Detail anggaran dan riwayat pengeluaran")), security(("bearer_auth"=[])))]
+    pub async fn budget_detail() {}
     #[utoipa::path(post, path="/api/budgets", tag="admin", request_body=serde_json::Value, responses((status=200,description="Ajukan anggaran; total dihitung dari details")), security(("bearer_auth"=[])))]
     pub async fn budget_create() {}
     #[utoipa::path(post, path="/api/budgets/{budget_id}/approve", tag="kepala_sekolah", params(("budget_id"=u64,Path)), request_body=serde_json::Value, responses((status=200,description="Setujui atau tolak pengajuan")), security(("bearer_auth"=[])))]
     pub async fn budget_approve() {}
     #[utoipa::path(post, path="/api/budgets/{budget_id}/expenses", tag="admin", params(("budget_id"=u64,Path)), request_body=serde_json::Value, responses((status=200,description="Realisasikan anggaran yang telah disetujui")), security(("bearer_auth"=[])))]
     pub async fn budget_expense() {}
+    #[utoipa::path(get, path="/api/budgets/{budget_id}/lpj", tag="admin", tags=["kepala_sekolah"], params(("budget_id"=u64,Path)), responses((status=200,description="Unduh LPJ anggaran PDF")), security(("bearer_auth"=[])))]
+    pub async fn budget_lpj() {}
     #[utoipa::path(get, path="/api/reports/export", tag="admin", tags=["kepala_sekolah"], params(("type"=String,Query),("period"=Option<String>,Query),("format"=Option<String>,Query)), responses((status=200,description="Unduh laporan PDF")), security(("bearer_auth"=[])))]
     pub async fn report_export() {}
+    #[utoipa::path(get, path="/api/root/admins", tag="admin", responses((status=200,description="Daftar akun admin; khusus admin root")), security(("bearer_auth"=[])))]
+    pub async fn admins_list() {}
+    #[utoipa::path(post, path="/api/root/admins", tag="admin", request_body=serde_json::Value, responses((status=200,description="Buat akun admin; khusus admin root")), security(("bearer_auth"=[])))]
+    pub async fn admins_create() {}
+    #[utoipa::path(patch, path="/api/root/admins/{user_id}", tag="admin", params(("user_id"=u64,Path)), request_body=serde_json::Value, responses((status=200,description="Ubah username, password, atau status aktif admin")), security(("bearer_auth"=[])))]
+    pub async fn admins_update() {}
 }
 
 #[derive(OpenApi)]
 #[openapi(
     info(title = "EduFinance API", version = "0.1.0", description = "REST API untuk pembayaran SPP dan pengelolaan anggaran sekolah."),
-    paths(login, pay_bill, submit_budget, decide_budget,
+    paths(login, me, pay_bill, submit_budget, decide_budget,
         dashboard::summary, dashboard::cashflow, dashboard::budget_realization,
         dashboard::budget_queue, dashboard::recent_transactions, dashboard::active_arrears, dashboard::audit_logs,
         role_docs::payment_summary, role_docs::bills_list, role_docs::bill_detail, role_docs::bills_bulk,
-        role_docs::payment_create, role_docs::receipt, role_docs::cash_summary, role_docs::categories,
+        role_docs::payments_list, role_docs::payment_create, role_docs::payment_decision, role_docs::receipt,
+        role_docs::students_list, role_docs::classes_list, role_docs::siswa_summary,
+        role_docs::cash_summary, role_docs::categories,
         role_docs::cash_transactions, role_docs::cash_transaction_create, role_docs::proof,
-        role_docs::budgets_list, role_docs::budget_create, role_docs::budget_approve, role_docs::budget_expense,
-        role_docs::report_export),
-    components(schemas(LoginRequest, LoginResponse, PaymentRequest, PaymentResponse, BudgetRequest, BudgetDetailRequest, BudgetResponse, DecisionRequest, ErrorBody)),
+        role_docs::budgets_list, role_docs::budget_approvals, role_docs::budget_detail, role_docs::budget_create, role_docs::budget_approve, role_docs::budget_expense, role_docs::budget_lpj,
+        role_docs::report_export, role_docs::admins_list, role_docs::admins_create, role_docs::admins_update),
+    components(schemas(LoginRequest, LoginResponse, MeResponse, StudentProfile, PaymentRequest, PaymentResponse, BudgetRequest, BudgetDetailRequest, BudgetResponse, DecisionRequest, ErrorBody)),
     modifiers(&BearerAuth),
     tags((name = "admin", description = "Operasi yang tersedia untuk admin/bendahara"), (name = "kepala_sekolah", description = "Operasi kepala sekolah"), (name = "siswa", description = "Operasi mandiri siswa"), (name = "Authentication", description = "Login dan penerbitan JWT"))
 )]
@@ -105,21 +129,27 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/health", get(|| async { "ok" }))
         .route("/auth/login", post(login))
+        .route("/auth/me", get(me))
+        .route("/api/auth/me", get(me))
         .route("/bills/{bill_id}/payments", post(pay_bill))
         .route("/budgets", post(submit_budget))
         .route("/budgets/{budget_id}/decision", post(decide_budget))
+        .merge(admin_users::router())
         .merge(dashboard::router())
         .merge(payments::router())
         .merge(cash::router())
         .merge(budgets::router())
         .merge(reports::router())
+        .merge(students::router())
         .merge(SwaggerUi::new("/swagger-ui").url("/api-docs/openapi.json", ApiDoc::openapi()))
         .with_state(state)
 }
 
 #[derive(Deserialize, ToSchema)]
 pub struct LoginRequest {
-    pub username: String,
+    #[serde(alias = "username")]
+    /// NISN untuk siswa; username untuk admin dan kepala sekolah.
+    pub identifier: String,
     pub password: String,
 }
 #[derive(Serialize, ToSchema)]
@@ -134,13 +164,21 @@ async fn login(
     State(state): State<AppState>,
     Json(req): Json<LoginRequest>,
 ) -> Result<Json<LoginResponse>, ApiError> {
-    let row = sqlx::query_as::<_, (u64, String, String)>(
-        "SELECT user_id,password_hash,role FROM users WHERE username=?",
+    let rows = sqlx::query_as::<_, (u64, String, String)>(
+        "SELECT u.user_id,u.password_hash,u.role \
+         FROM users u LEFT JOIN students s ON s.user_id=u.user_id \
+         WHERE u.is_active=TRUE AND \
+           ((u.role='siswa' AND s.nisn=?) OR \
+            (u.role IN ('admin','kepala_sekolah') AND u.username=?))",
     )
-    .bind(req.username.trim())
-    .fetch_optional(&state.pool)
-    .await?
-    .ok_or(ApiError::Unauthorized)?;
+    .bind(req.identifier.trim())
+    .bind(req.identifier.trim())
+    .fetch_all(&state.pool)
+    .await?;
+    if rows.len() != 1 {
+        return Err(ApiError::Unauthorized);
+    }
+    let row = &rows[0];
     let hash = PasswordHash::new(&row.1).map_err(|_| ApiError::Unauthorized)?;
     Argon2::default()
         .verify_password(req.password.as_bytes(), &hash)
@@ -166,6 +204,65 @@ async fn login(
         access_token: token,
         token_type: "Bearer",
         expires_in,
+    }))
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct StudentProfile {
+    pub student_id: u64,
+    pub nisn: String,
+    pub name: String,
+    pub class_name: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct MeResponse {
+    pub user_id: u64,
+    pub username: String,
+    pub role: String,
+    pub is_root_admin: bool,
+    pub is_active: bool,
+    pub student: Option<StudentProfile>,
+}
+
+#[utoipa::path(get, path = "/api/auth/me", tag = "Authentication",
+    responses((status = 200, description = "Profil pengguna aktif", body = MeResponse), (status = 401, description = "Token tidak valid", body = ErrorBody)), security(("bearer_auth" = [])))]
+async fn me(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<MeResponse>, ApiError> {
+    let row: (u64, String, String, bool, bool) = sqlx::query_as(
+        "SELECT user_id,username,role,is_root_admin,is_active FROM users WHERE user_id=? AND is_active=TRUE",
+    )
+    .bind(user.id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or(ApiError::Unauthorized)?;
+
+    let student = if row.2 == "siswa" {
+        sqlx::query_as::<_, (u64, String, String, String)>(
+            "SELECT student_id,nisn,name,class FROM students WHERE user_id=?",
+        )
+        .bind(user.id)
+        .fetch_optional(&state.pool)
+        .await?
+        .map(|s| StudentProfile {
+            student_id: s.0,
+            nisn: s.1,
+            name: s.2,
+            class_name: s.3,
+        })
+    } else {
+        None
+    };
+
+    Ok(Json(MeResponse {
+        user_id: row.0,
+        username: row.1,
+        role: row.2,
+        is_root_admin: row.3,
+        is_active: row.4,
+        student,
     }))
 }
 
@@ -238,7 +335,7 @@ async fn pay_bill(
         "payment.created",
         "payment",
         result.last_insert_id(),
-        json!({"bill_id": bill_id, "amount": req.amount}),
+        json!({"after": {"bill_id": bill_id, "amount": req.amount, "status": "pending", "remaining": remaining - req.amount}}),
     )
     .await?;
     tx.commit().await?;
@@ -298,8 +395,13 @@ async fn submit_budget(
     }
     let mut tx = state.pool.begin().await?;
     let period = chrono::Utc::now().format("%Y-%m").to_string();
+    let details_snapshot: Vec<_> = req
+        .details
+        .iter()
+        .map(|detail| json!({"description": detail.description, "allocated_amount": detail.allocated_amount}))
+        .collect();
     let result = sqlx::query("INSERT INTO budgets(user_id,unit_name,activity_name,period,proposed_amount,status) VALUES (?,?,?,?,?,'submitted')")
-        .bind(user.id).bind(req.unit_name.trim()).bind(req.activity_name.trim()).bind(period).bind(req.proposed_amount).execute(&mut *tx).await?;
+        .bind(user.id).bind(req.unit_name.trim()).bind(req.activity_name.trim()).bind(&period).bind(req.proposed_amount).execute(&mut *tx).await?;
     let budget_id = result.last_insert_id();
     for d in req.details {
         sqlx::query(
@@ -317,7 +419,7 @@ async fn submit_budget(
         "budget.submitted",
         "budget",
         budget_id,
-        json!({"proposed_amount": req.proposed_amount, "allocated": allocated}),
+        json!({"after": {"unit_name": req.unit_name, "activity_name": req.activity_name, "period": period, "proposed_amount": req.proposed_amount, "details": details_snapshot}}),
     )
     .await?;
     tx.commit().await?;
@@ -381,7 +483,10 @@ async fn decide_budget(
         "budget.decided",
         "budget",
         budget_id,
-        json!({"decision": status}),
+        json!({
+            "before": {"status": current.as_deref()},
+            "after": {"status": status}
+        }),
     )
     .await?;
     tx.commit().await?;

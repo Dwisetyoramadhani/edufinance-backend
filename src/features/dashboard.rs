@@ -35,7 +35,7 @@ fn parse_period(value: &str) -> Result<(NaiveDate, NaiveDate), ApiError> {
 }
 #[derive(Deserialize)]
 pub struct PeriodQuery {
-    pub period: String,
+    pub period: Option<String>,
 }
 #[derive(Serialize)]
 pub struct DashboardSummary {
@@ -43,15 +43,20 @@ pub struct DashboardSummary {
     pub monthly_income: Decimal,
     pub monthly_expense: Decimal,
     pub active_arrears: u64,
+    pub active_arrears_amount: Decimal,
+    pub pending_budgets_count: u64,
 }
-#[utoipa::path(get, path="/api/dashboard/summary", tag="admin", tags=["kepala_sekolah"], params(("period"=String, Query)), responses((status=200,description="Saldo, pemasukan, pengeluaran, dan tunggakan")), security(("bearer_auth"=[])))]
+#[utoipa::path(get, path="/api/dashboard/summary", tag="admin", tags=["kepala_sekolah"], params(("period"=Option<String>, Query)), responses((status=200,description="Saldo, pemasukan, pengeluaran, dan tunggakan")), security(("bearer_auth"=[])))]
 pub(crate) async fn summary(
     State(s): State<AppState>,
     u: AuthUser,
     Query(q): Query<PeriodQuery>,
 ) -> Result<Json<DashboardSummary>, ApiError> {
     can_view(&u)?;
-    let (start, end) = parse_period(&q.period)?;
+    let period = q
+        .period
+        .unwrap_or_else(|| chrono::Utc::now().format("%Y-%m").to_string());
+    let (start, end) = parse_period(&period)?;
     let cash_balance: Decimal =
         sqlx::query_scalar("SELECT current_balance FROM cash_accounts WHERE account_id=1")
             .fetch_optional(&s.pool)
@@ -59,12 +64,25 @@ pub(crate) async fn summary(
             .unwrap_or(Decimal::ZERO);
     let monthly_income = month_total(&s.pool, &start, &end, "income").await?;
     let monthly_expense = month_total(&s.pool, &start, &end, "expense").await?;
-    let active_arrears: u64=sqlx::query_scalar("SELECT COUNT(*) FROM bills b LEFT JOIN (SELECT bill_id,SUM(amount) paid FROM payments WHERE status='verified' GROUP BY bill_id) p ON p.bill_id=b.bill_id WHERE b.due_date < CURDATE() AND b.amount > COALESCE(p.paid,0)").fetch_one(&s.pool).await?;
+    let (active_arrears, active_arrears_amount): (u64, Decimal) = sqlx::query_as(
+        "SELECT CAST(COUNT(*) AS UNSIGNED),COALESCE(SUM(b.amount-COALESCE(p.paid,0)),0) \
+         FROM bills b LEFT JOIN (SELECT bill_id,SUM(amount) paid FROM payments WHERE status='verified' GROUP BY bill_id) p ON p.bill_id=b.bill_id \
+         WHERE b.due_date < CURDATE() AND b.amount > COALESCE(p.paid,0)",
+    )
+    .fetch_one(&s.pool)
+    .await?;
+    let pending_budgets_count: u64 = sqlx::query_scalar(
+        "SELECT CAST(COUNT(*) AS UNSIGNED) FROM budgets WHERE status IN ('pending','submitted')",
+    )
+    .fetch_one(&s.pool)
+    .await?;
     Ok(Json(DashboardSummary {
         cash_balance,
         monthly_income,
         monthly_expense,
         active_arrears,
+        active_arrears_amount,
+        pending_budgets_count,
     }))
 }
 async fn month_total(
@@ -152,21 +170,54 @@ pub struct Realization {
     pub used_amount: Decimal,
     pub ceiling_amount: Decimal,
 }
-#[utoipa::path(get, path="/api/dashboard/budget-realization", tag="admin", tags=["kepala_sekolah"], params(("period"=String,Query)), responses((status=200,description="Realisasi anggaran periode")), security(("bearer_auth"=[])))]
+#[utoipa::path(get, path="/api/dashboard/budget-realization", tag="admin", tags=["kepala_sekolah"], params(("period"=Option<String>,Query)), responses((status=200,description="Realisasi anggaran periode")), security(("bearer_auth"=[])))]
 pub(crate) async fn budget_realization(
     State(s): State<AppState>,
     u: AuthUser,
     Query(q): Query<PeriodQuery>,
 ) -> Result<Json<Realization>, ApiError> {
     can_view(&u)?;
-    let (start, end) = parse_period(&q.period)?;
-    let ceiling: Decimal = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(proposed_amount),0) FROM budgets WHERE status='approved' AND period=?",
-    )
-    .bind(&q.period)
-    .fetch_one(&s.pool)
-    .await?;
-    let used:Decimal=sqlx::query_scalar("SELECT COALESCE(SUM(e.amount),0) FROM expenses e JOIN budget_details d ON d.detail_id=e.detail_id JOIN budgets b ON b.budget_id=d.budget_id WHERE b.status='approved' AND b.period=? AND e.expense_date>=? AND e.expense_date<?").bind(q.period).bind(start).bind(end).fetch_one(&s.pool).await?;
+    let selected_period = q
+        .period
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty() && *p != "all");
+    let (ceiling, used): (Decimal, Decimal) = if let Some(period) = selected_period {
+        let (start, end) = parse_period(period)?;
+        let ceiling: Decimal = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(proposed_amount),0) FROM budgets WHERE status='approved' AND period=?",
+        )
+        .bind(period)
+        .fetch_one(&s.pool)
+        .await?;
+        let used: Decimal = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(e.amount),0) FROM expenses e \
+             JOIN budget_details d ON d.detail_id=e.detail_id \
+             JOIN budgets b ON b.budget_id=d.budget_id \
+             WHERE b.status='approved' AND b.period=? AND e.expense_date>=? AND e.expense_date<?",
+        )
+        .bind(period)
+        .bind(start)
+        .bind(end)
+        .fetch_one(&s.pool)
+        .await?;
+        (ceiling, used)
+    } else {
+        let ceiling: Decimal = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(proposed_amount),0) FROM budgets WHERE status='approved'",
+        )
+        .fetch_one(&s.pool)
+        .await?;
+        let used: Decimal = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(e.amount),0) FROM expenses e \
+             JOIN budget_details d ON d.detail_id=e.detail_id \
+             JOIN budgets b ON b.budget_id=d.budget_id \
+             WHERE b.status='approved'",
+        )
+        .fetch_one(&s.pool)
+        .await?;
+        (ceiling, used)
+    };
     let percentage = if ceiling > Decimal::ZERO {
         used * Decimal::new(100, 0) / ceiling
     } else {
@@ -252,6 +303,8 @@ pub struct AuditItem {
     pub action: String,
     pub entity: String,
     pub details: Option<serde_json::Value>,
+    pub before_data: Option<serde_json::Value>,
+    pub after_data: Option<serde_json::Value>,
     pub created_at: NaiveDateTime,
 }
 #[derive(FromRow)]
@@ -262,6 +315,8 @@ struct AuditDb {
     action: String,
     entity: String,
     details: Option<serde_json::Value>,
+    before_data: Option<serde_json::Value>,
+    after_data: Option<serde_json::Value>,
     created_at: NaiveDateTime,
 }
 #[derive(Serialize)]
@@ -278,10 +333,10 @@ pub(crate) async fn audit_logs(
     can_view(&u)?;
     let page = q.page.unwrap_or(1).max(1);
     let per = q.per_page.unwrap_or(20).clamp(1, 100);
-    let total: u64 = sqlx::query_scalar("SELECT COUNT(*) FROM audit_logs")
+    let total: u64 = sqlx::query_scalar("SELECT CAST(COUNT(*) AS UNSIGNED) FROM audit_logs")
         .fetch_one(&s.pool)
         .await?;
-    let rows=sqlx::query_as::<_,AuditDb>("SELECT a.audit_id id,u.role actor_role,u.username actor_name,a.action,a.entity_type entity,a.details,a.created_at FROM audit_logs a LEFT JOIN users u ON u.user_id=a.user_id ORDER BY a.created_at DESC,a.audit_id DESC LIMIT ? OFFSET ?").bind(per).bind((page-1)*per).fetch_all(&s.pool).await?;
+    let rows=sqlx::query_as::<_,AuditDb>("SELECT a.audit_id id,COALESCE(a.actor_role,u.role) actor_role,COALESCE(a.actor_username,u.username) actor_name,a.action,a.entity_type entity,a.details,a.before_data,a.after_data,a.created_at FROM audit_logs a LEFT JOIN users u ON u.user_id=a.user_id ORDER BY a.created_at DESC,a.audit_id DESC LIMIT ? OFFSET ?").bind(per).bind((page-1)*per).fetch_all(&s.pool).await?;
     Ok(Json(AuditPage {
         items: rows
             .into_iter()
@@ -292,6 +347,8 @@ pub(crate) async fn audit_logs(
                 action: r.action,
                 entity: r.entity,
                 details: r.details,
+                before_data: r.before_data,
+                after_data: r.after_data,
                 created_at: r.created_at,
             })
             .collect(),

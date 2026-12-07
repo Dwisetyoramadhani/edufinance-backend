@@ -17,6 +17,8 @@ pub enum ApiError {
     Invalid(String),
     #[error("conflict: {0}")]
     Conflict(String),
+    #[error("internal operation failed")]
+    Internal,
     #[error(transparent)]
     Database(#[from] sqlx::Error),
 }
@@ -28,6 +30,10 @@ impl IntoResponse for ApiError {
             Self::NotFound => (StatusCode::NOT_FOUND, "not found".to_owned()),
             Self::Invalid(m) => (StatusCode::BAD_REQUEST, m),
             Self::Conflict(m) => (StatusCode::CONFLICT, m),
+            Self::Internal => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal server error".to_owned(),
+            ),
             Self::Database(e) => {
                 tracing::error!(error = %e, "database error");
                 (

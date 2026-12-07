@@ -386,6 +386,7 @@ dependencies = [
  "chrono",
  "dotenvy",
  "jsonwebtoken",
+ "rand_core 0.6.4",
  "rust_decimal",
  "serde",
  "serde_json",

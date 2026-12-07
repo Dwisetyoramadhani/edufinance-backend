@@ -8,19 +8,24 @@ use crate::{
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
+    http::{HeaderValue, header},
+    response::{IntoResponse, Response},
     routing::{get, post},
 };
 use chrono::NaiveDateTime;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use sqlx::{MySql, QueryBuilder};
+use sqlx::{FromRow, MySql, QueryBuilder};
 
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/budgets", get(list).post(create))
+        .route("/api/budgets/approvals", get(approval_logs))
+        .route("/api/budgets/{budget_id}", get(detail))
         .route("/api/budgets/{budget_id}/approve", post(approve))
         .route("/api/budgets/{budget_id}/expenses", post(expense))
+        .route("/api/budgets/{budget_id}/lpj", get(export_lpj))
 }
 fn read(u: &AuthUser) -> Result<(), ApiError> {
     u.require(&[Role::Admin, Role::KepalaSekolah])
@@ -32,7 +37,7 @@ pub struct BudgetFilter {
     pub status: Option<String>,
     pub period: Option<String>,
 }
-#[derive(Serialize, sqlx::FromRow)]
+#[derive(Serialize, FromRow)]
 pub struct BudgetDetailItem {
     pub detail_id: u64,
     pub description: String,
@@ -51,7 +56,32 @@ pub struct BudgetItem {
     pub remaining_amount: Decimal,
     pub realization_pct: Decimal,
     pub status: String,
+    pub proposer_name: String,
+    pub approved_by: Option<String>,
+    pub approved_at: Option<NaiveDateTime>,
+    pub approval_notes: Option<String>,
     pub details: Vec<BudgetDetailItem>,
+}
+async fn fetch_budget_details(
+    pool: &sqlx::MySqlPool,
+    budget_id: u64,
+) -> Result<Vec<BudgetDetailItem>, ApiError> {
+    Ok(sqlx::query_as::<_, BudgetDetailItem>(
+        "SELECT d.detail_id,d.description,d.allocated_amount,COALESCE(SUM(e.amount),0) spent_amount,\
+         d.allocated_amount-COALESCE(SUM(e.amount),0) remaining_amount \
+         FROM budget_details d LEFT JOIN expenses e ON e.detail_id=d.detail_id \
+         WHERE d.budget_id=? GROUP BY d.detail_id ORDER BY d.detail_id",
+    )
+    .bind(budget_id)
+    .fetch_all(pool)
+    .await?)
+}
+fn realization_pct(proposed: Decimal, realized: Decimal) -> Decimal {
+    if proposed > Decimal::ZERO {
+        realized * Decimal::new(100, 0) / proposed
+    } else {
+        Decimal::ZERO
+    }
 }
 async fn list(
     State(s): State<AppState>,
@@ -60,7 +90,18 @@ async fn list(
 ) -> Result<Json<Vec<BudgetItem>>, ApiError> {
     read(&u)?;
     let mut query = QueryBuilder::<MySql>::new(
-        "SELECT b.budget_id,b.unit_name,b.activity_name,b.period,b.proposed_amount,b.status,COALESCE(SUM(e.amount),0) realized FROM budgets b LEFT JOIN budget_details d ON d.budget_id=b.budget_id LEFT JOIN expenses e ON e.detail_id=d.detail_id WHERE 1=1",
+        "SELECT b.budget_id,b.unit_name,b.activity_name,b.period,b.proposed_amount,b.status,\
+         pu.username proposer_name,ap.approved_by,ap.approved_at,ap.approval_notes,\
+         COALESCE(SUM(e.amount),0) realized \
+         FROM budgets b \
+         JOIN users pu ON pu.user_id=b.user_id \
+         LEFT JOIN (\
+             SELECT a1.budget_id,u2.username approved_by,a1.approved_at,a1.notes approval_notes \
+             FROM approvals a1 JOIN users u2 ON u2.user_id=a1.user_id \
+             WHERE a1.approval_id=(SELECT MAX(a2.approval_id) FROM approvals a2 WHERE a2.budget_id=a1.budget_id)\
+         ) ap ON ap.budget_id=b.budget_id \
+         LEFT JOIN budget_details d ON d.budget_id=b.budget_id \
+         LEFT JOIN expenses e ON e.detail_id=d.detail_id WHERE 1=1",
     );
     if let Some(a) = q.activity.as_deref().filter(|x| !x.trim().is_empty()) {
         query
@@ -72,13 +113,15 @@ async fn list(
             .push(" AND b.unit_name LIKE ")
             .push_bind(format!("%{}%", x.trim()));
     }
-    if let Some(x) = q.status.as_deref().filter(|x| !x.is_empty()) {
+    if let Some(x) = q.status.as_deref().filter(|x| !x.is_empty() && *x != "all") {
         query.push(" AND b.status=").push_bind(x);
     }
-    if let Some(x) = q.period.as_deref() {
+    if let Some(x) = q.period.as_deref().filter(|x| !x.is_empty() && *x != "all") {
         query.push(" AND b.period=").push_bind(x);
     }
-    query.push(" GROUP BY b.budget_id ORDER BY b.created_at DESC");
+    query.push(
+        " GROUP BY b.budget_id,pu.username,ap.approved_by,ap.approved_at,ap.approval_notes ORDER BY b.created_at DESC",
+    );
     let heads = query.build().fetch_all(&s.pool).await?;
     let mut result = Vec::new();
     for row in heads {
@@ -86,7 +129,7 @@ async fn list(
         let id: u64 = row.try_get("budget_id")?;
         let proposed: Decimal = row.try_get("proposed_amount")?;
         let realized: Decimal = row.try_get("realized")?;
-        let details=sqlx::query_as::<_,BudgetDetailItem>("SELECT d.detail_id,d.description,d.allocated_amount,COALESCE(SUM(e.amount),0) spent_amount,d.allocated_amount-COALESCE(SUM(e.amount),0) remaining_amount FROM budget_details d LEFT JOIN expenses e ON e.detail_id=d.detail_id WHERE d.budget_id=? GROUP BY d.detail_id ORDER BY d.detail_id").bind(id).fetch_all(&s.pool).await?;
+        let details = fetch_budget_details(&s.pool, id).await?;
         result.push(BudgetItem {
             budget_id: id,
             unit_name: row.try_get("unit_name")?,
@@ -95,16 +138,229 @@ async fn list(
             proposed_amount: proposed,
             realized_amount: realized,
             remaining_amount: proposed - realized,
-            realization_pct: if proposed > Decimal::ZERO {
-                realized * Decimal::new(100, 0) / proposed
-            } else {
-                Decimal::ZERO
-            },
+            realization_pct: realization_pct(proposed, realized),
             status: row.try_get("status")?,
+            proposer_name: row.try_get("proposer_name")?,
+            approved_by: row.try_get("approved_by")?,
+            approved_at: row.try_get("approved_at")?,
+            approval_notes: row.try_get("approval_notes")?,
             details,
         });
     }
     Ok(Json(result))
+}
+
+#[derive(Serialize, FromRow)]
+pub struct BudgetExpenseItem {
+    pub expense_id: u64,
+    pub detail_id: u64,
+    pub detail_description: String,
+    pub amount: Decimal,
+    pub description: Option<String>,
+    pub proof_url: Option<String>,
+    pub expense_date: NaiveDateTime,
+    pub created_by_name: String,
+}
+
+#[derive(Serialize)]
+pub struct BudgetDetailResponse {
+    pub budget_id: u64,
+    pub unit_name: String,
+    pub activity_name: String,
+    pub period: String,
+    pub proposed_amount: Decimal,
+    pub realized_amount: Decimal,
+    pub remaining_amount: Decimal,
+    pub realization_pct: Decimal,
+    pub status: String,
+    pub proposer_name: String,
+    pub approved_by: Option<String>,
+    pub approved_at: Option<NaiveDateTime>,
+    pub approval_notes: Option<String>,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub details: Vec<BudgetDetailItem>,
+    pub expenses: Vec<BudgetExpenseItem>,
+}
+
+async fn detail(
+    State(s): State<AppState>,
+    u: AuthUser,
+    Path(budget_id): Path<u64>,
+) -> Result<Json<BudgetDetailResponse>, ApiError> {
+    read(&u)?;
+    use sqlx::Row;
+    let row = sqlx::query(
+        "SELECT b.budget_id,b.unit_name,b.activity_name,b.period,b.proposed_amount,b.status,b.created_at,\
+         pu.username proposer_name,ap.approved_by,ap.approved_at,ap.approval_notes,\
+         COALESCE(SUM(e.amount),0) realized \
+         FROM budgets b \
+         JOIN users pu ON pu.user_id=b.user_id \
+         LEFT JOIN (\
+             SELECT a1.budget_id,u2.username approved_by,a1.approved_at,a1.notes approval_notes \
+             FROM approvals a1 JOIN users u2 ON u2.user_id=a1.user_id \
+             WHERE a1.approval_id=(SELECT MAX(a2.approval_id) FROM approvals a2 WHERE a2.budget_id=a1.budget_id)\
+         ) ap ON ap.budget_id=b.budget_id \
+         LEFT JOIN budget_details d ON d.budget_id=b.budget_id \
+         LEFT JOIN expenses e ON e.detail_id=d.detail_id \
+         WHERE b.budget_id=? \
+         GROUP BY b.budget_id,pu.username,ap.approved_by,ap.approved_at,ap.approval_notes",
+    )
+    .bind(budget_id)
+    .fetch_optional(&s.pool)
+    .await?
+    .ok_or(ApiError::NotFound)?;
+
+    let proposed: Decimal = row.try_get("proposed_amount")?;
+    let realized: Decimal = row.try_get("realized")?;
+    let details = fetch_budget_details(&s.pool, budget_id).await?;
+    let expenses = sqlx::query_as::<_, BudgetExpenseItem>(
+        "SELECT e.expense_id,e.detail_id,d.description detail_description,e.amount,e.description,\
+         e.proof_url,e.expense_date,u.username created_by_name \
+         FROM expenses e \
+         JOIN budget_details d ON d.detail_id=e.detail_id \
+         JOIN users u ON u.user_id=e.created_by \
+         WHERE d.budget_id=? ORDER BY e.expense_date DESC,e.expense_id DESC",
+    )
+    .bind(budget_id)
+    .fetch_all(&s.pool)
+    .await?;
+
+    Ok(Json(BudgetDetailResponse {
+        budget_id: row.try_get("budget_id")?,
+        unit_name: row.try_get("unit_name")?,
+        activity_name: row.try_get("activity_name")?,
+        period: row.try_get("period")?,
+        proposed_amount: proposed,
+        realized_amount: realized,
+        remaining_amount: proposed - realized,
+        realization_pct: realization_pct(proposed, realized),
+        status: row.try_get("status")?,
+        proposer_name: row.try_get("proposer_name")?,
+        approved_by: row.try_get("approved_by")?,
+        approved_at: row.try_get("approved_at")?,
+        approval_notes: row.try_get("approval_notes")?,
+        created_at: row.try_get("created_at")?,
+        details,
+        expenses,
+    }))
+}
+
+#[derive(Deserialize)]
+pub struct ApprovalLogQuery {
+    pub limit: Option<u32>,
+    pub decision: Option<String>,
+}
+
+#[derive(Serialize, FromRow)]
+pub struct BudgetApprovalLog {
+    pub approval_id: u64,
+    pub budget_id: u64,
+    pub activity_name: String,
+    pub unit_name: String,
+    pub period: String,
+    pub proposer_name: String,
+    pub approver_name: String,
+    pub decision: String,
+    pub notes: Option<String>,
+    pub approved_at: NaiveDateTime,
+    pub proposed_amount: Decimal,
+    pub realized_amount: Decimal,
+    pub realization_pct: Decimal,
+}
+
+async fn approval_logs(
+    State(s): State<AppState>,
+    u: AuthUser,
+    Query(q): Query<ApprovalLogQuery>,
+) -> Result<Json<Vec<BudgetApprovalLog>>, ApiError> {
+    read(&u)?;
+    let limit = q.limit.unwrap_or(20).clamp(1, 100);
+    let mut query = QueryBuilder::<MySql>::new(
+        "SELECT a.approval_id,b.budget_id,b.activity_name,b.unit_name,b.period,\
+         pu.username proposer_name,au.username approver_name,a.decision,a.notes,a.approved_at,\
+         b.proposed_amount,COALESCE(ex.realized,0) realized_amount,\
+         CASE WHEN b.proposed_amount>0 THEN COALESCE(ex.realized,0)*100/b.proposed_amount ELSE 0 END realization_pct \
+         FROM approvals a \
+         JOIN budgets b ON b.budget_id=a.budget_id \
+         JOIN users pu ON pu.user_id=b.user_id \
+         JOIN users au ON au.user_id=a.user_id \
+         LEFT JOIN (\
+             SELECT d.budget_id,SUM(e.amount) realized \
+             FROM expenses e JOIN budget_details d ON d.detail_id=e.detail_id \
+             GROUP BY d.budget_id\
+         ) ex ON ex.budget_id=b.budget_id WHERE 1=1",
+    );
+    if let Some(dec) = q.decision.as_deref().filter(|d| *d != "all") {
+        if !["approved", "rejected"].contains(&dec) {
+            return Err(ApiError::Invalid(
+                "decision must be all, approved, or rejected".into(),
+            ));
+        }
+        query.push(" AND a.decision=").push_bind(dec);
+    }
+    query
+        .push(" ORDER BY a.approved_at DESC,a.approval_id DESC LIMIT ")
+        .push_bind(limit);
+    let logs = query
+        .build_query_as::<BudgetApprovalLog>()
+        .fetch_all(&s.pool)
+        .await?;
+    Ok(Json(logs))
+}
+
+async fn export_lpj(
+    State(s): State<AppState>,
+    u: AuthUser,
+    Path(budget_id): Path<u64>,
+) -> Result<Response, ApiError> {
+    read(&u)?;
+    let detail_resp = detail(State(s), u, Path(budget_id)).await?;
+    let b = detail_resp.0;
+    let mut lines = vec![
+        format!("EduFinance - LPJ Anggaran #{}", b.budget_id),
+        format!("Kegiatan: {} ({})", b.activity_name, b.unit_name),
+        format!("Periode: {} | Status: {}", b.period, b.status),
+        format!(
+            "Pagu: {} | Realisasi: {} ({:.1}%) | Sisa: {}",
+            b.proposed_amount, b.realized_amount, b.realization_pct, b.remaining_amount
+        ),
+        format!(
+            "Pengusul: {} | Pengesah: {}",
+            b.proposer_name,
+            b.approved_by.as_deref().unwrap_or("-")
+        ),
+        String::new(),
+        "Rincian Pos Anggaran (Pos | Alokasi | Realisasi | Sisa):".to_owned(),
+    ];
+    for d in &b.details {
+        lines.push(format!(
+            "{} | {} | {} | {}",
+            d.description, d.allocated_amount, d.spent_amount, d.remaining_amount
+        ));
+    }
+    lines.push(String::new());
+    lines.push("Riwayat Pengeluaran (Tanggal | Pos | Nominal | Keterangan):".to_owned());
+    for e in &b.expenses {
+        lines.push(format!(
+            "{} | {} | {} | {}",
+            e.expense_date.format("%Y-%m-%d"),
+            e.detail_description,
+            e.amount,
+            e.description.as_deref().unwrap_or("-")
+        ));
+    }
+    let pdf = super::reports::make_pdf(&lines);
+    let mut response = pdf.into_response();
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/pdf"),
+    );
+    response.headers_mut().insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_str(&format!("attachment; filename=edufinance-lpj-{budget_id}.pdf"))
+            .map_err(|_| ApiError::Internal)?,
+    );
+    Ok(response)
 }
 #[derive(Deserialize)]
 pub struct DetailInput {
@@ -137,6 +393,11 @@ async fn create(
         ));
     }
     let mut total = Decimal::ZERO;
+    let detail_snapshot: Vec<_> = q
+        .details
+        .iter()
+        .map(|detail| json!({"description": detail.description, "allocated_amount": detail.allocated_amount}))
+        .collect();
     for d in &q.details {
         positive(&d.allocated_amount)?;
         if d.description.trim().is_empty() {
@@ -163,7 +424,7 @@ async fn create(
         "budget.submitted",
         "budget",
         id,
-        json!({"period":q.period,"proposed_amount":total}),
+        json!({"after": {"unit_name": q.unit_name, "activity_name": q.activity_name, "period": q.period, "proposed_amount": total, "details": detail_snapshot}}),
     )
     .await?;
     tx.commit().await?;
@@ -230,7 +491,10 @@ async fn approve(
         "budget.decided",
         "budget",
         id,
-        json!({"decision":q.decision,"notes":q.notes}),
+        json!({
+            "before": {"status": current},
+            "after": {"status": q.decision, "notes": q.notes}
+        }),
     )
     .await?;
     tx.commit().await?;
@@ -323,7 +587,7 @@ async fn expense(
     } else {
         Decimal::ZERO
     };
-    audit(&mut tx,u.id,"budget.expense_recorded","expense",eid,json!({"budget_id":id,"amount":q.amount,"cash_transaction_id":tr.last_insert_id(),"remaining_cash":balance})).await?;
+    audit(&mut tx,u.id,"budget.expense_recorded","expense",eid,json!({"after":{"budget_id":id,"detail_id":q.detail_id,"amount":q.amount,"expense_date":q.expense_date,"description":q.description,"proof_url":q.proof_url,"cash_transaction_id":tr.last_insert_id(),"remaining_cash":balance}})).await?;
     tx.commit().await?;
     Ok(Json(ExpenseCreated {
         expense_id: eid,

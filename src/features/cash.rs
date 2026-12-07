@@ -120,7 +120,9 @@ async fn list_transactions(
             "end_date must be on or after start_date".into(),
         ));
     }
-    let mut count = QueryBuilder::<MySql>::new("SELECT COUNT(*) FROM transactions t WHERE 1=1");
+    let mut count = QueryBuilder::<MySql>::new(
+        "SELECT CAST(COUNT(*) AS UNSIGNED) FROM transactions t WHERE 1=1",
+    );
     let mut query = QueryBuilder::<MySql>::new(
         "SELECT t.transaction_id,COALESCE(t.code,CONCAT('TX-',t.transaction_id)) code,t.transaction_date date,COALESCE(t.description,'') description,c.category_name,(t.proof_url IS NOT NULL) has_proof,IF(t.type='income','in','out') direction,t.amount,(SELECT COALESCE(SUM(CASE WHEN x.type='income' THEN x.amount ELSE -x.amount END),0) FROM transactions x WHERE x.transaction_date<t.transaction_date OR (x.transaction_date=t.transaction_date AND x.transaction_id<=t.transaction_id)) running_balance FROM transactions t JOIN categories c ON c.category_id=t.category_id WHERE 1=1",
     );
@@ -241,7 +243,7 @@ async fn create_transaction(
         .bind(balance)
         .execute(&mut *tx)
         .await?;
-    audit(&mut tx,u.id,"cash.transaction_created","transaction",id,json!({"direction":q.direction,"amount":q.amount,"category_id":q.category_id,"proof_url":q.proof_url})).await?;
+    audit(&mut tx,u.id,"cash.transaction_created","transaction",id,json!({"after":{"code":code,"direction":q.direction,"amount":q.amount,"category_id":q.category_id,"transaction_date":q.transaction_date,"description":q.description,"proof_url":q.proof_url,"ending_balance":balance}})).await?;
     tx.commit().await?;
     Ok(Json(CreatedTx {
         transaction_id: id,

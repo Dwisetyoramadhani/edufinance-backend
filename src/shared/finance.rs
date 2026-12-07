@@ -21,14 +21,29 @@ pub async fn audit(
     entity_id: u64,
     details: Value,
 ) -> Result<(), ApiError> {
+    let actor =
+        sqlx::query_as::<_, (String, String)>("SELECT username,role FROM users WHERE user_id=?")
+            .bind(user_id)
+            .fetch_optional(&mut **tx)
+            .await?
+            .ok_or(ApiError::Unauthorized)?;
+    let before = details.get("before").cloned();
+    let after = details
+        .get("after")
+        .cloned()
+        .unwrap_or_else(|| details.clone());
     sqlx::query(
-        "INSERT INTO audit_logs(user_id,action,entity_type,entity_id,details) VALUES (?,?,?,?,?)",
+        "INSERT INTO audit_logs(user_id,actor_username,actor_role,action,entity_type,entity_id,details,before_data,after_data) VALUES (?,?,?,?,?,?,?,?,?)",
     )
     .bind(user_id)
+    .bind(actor.0)
+    .bind(actor.1)
     .bind(action)
     .bind(entity)
     .bind(entity_id)
     .bind(details)
+    .bind(before)
+    .bind(after)
     .execute(&mut **tx)
     .await?;
     Ok(())
