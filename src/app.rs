@@ -22,11 +22,17 @@ use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};
 use utoipa::{Modify, OpenApi, ToSchema};
 use utoipa_swagger_ui::SwaggerUi;
 
-use crate::features::{admin_users, budgets, cash, dashboard, payments, reports, students};
+use crate::features::{
+    admin_users, budgets, cash, dashboard, payment_channels, payments, reports, students,
+};
 
 // Documentation-only operations let Swagger group the same runtime API by authorization role.
 #[allow(dead_code)]
 mod role_docs {
+    #[utoipa::path(get, path="/api/payment-methods", tag="siswa", tags=["admin","kepala_sekolah"], responses((status=200,description="Daftar metode pembayaran siswa (QRIS & rekening sekolah)")), security(("bearer_auth"=[])))]
+    pub async fn payment_methods_list() {}
+    #[utoipa::path(patch, path="/api/payment-methods/{method}", tag="admin", params(("method"=String,Path,description="qris atau bank_transfer")), request_body=serde_json::Value, responses((status=200,description="Perbarui informasi QRIS atau rekening sekolah")), security(("bearer_auth"=[])))]
+    pub async fn payment_methods_update() {}
     #[utoipa::path(get, path="/api/payments/summary", tag="admin", tags=["kepala_sekolah"], params(("period"=Option<String>,Query)), responses((status=200,description="Payment summary")), security(("bearer_auth"=[])))]
     pub async fn payment_summary() {}
     #[utoipa::path(get, path="/api/bills", tag="admin", tags=["kepala_sekolah","siswa"], params(("search"=Option<String>,Query),("period"=Option<String>,Query),("status"=Option<String>,Query),("page"=Option<u64>,Query),("per_page"=Option<u64>,Query)), responses((status=200,description="Daftar tagihan; siswa hanya melihat tagihan sendiri")), security(("bearer_auth"=[])))]
@@ -35,11 +41,19 @@ mod role_docs {
     pub async fn bill_detail() {}
     #[utoipa::path(post, path="/api/bills/bulk", tag="admin", request_body=serde_json::Value, responses((status=200,description="Buat tagihan massal")), security(("bearer_auth"=[])))]
     pub async fn bills_bulk() {}
-    #[utoipa::path(get, path="/api/payments", tag="admin", tags=["kepala_sekolah","siswa"], params(("status"=Option<String>,Query),("bill_id"=Option<u64>,Query),("period"=Option<String>,Query),("search"=Option<String>,Query),("page"=Option<u64>,Query),("per_page"=Option<u64>,Query)), responses((status=200,description="Daftar riwayat pembayaran; siswa hanya melihat miliknya")), security(("bearer_auth"=[])))]
+    #[utoipa::path(get, path="/api/payments", tag="admin", tags=["kepala_sekolah","siswa"], params(("status"=Option<String>,Query),("payment_method"=Option<String>,Query),("bill_id"=Option<u64>,Query),("period"=Option<String>,Query),("search"=Option<String>,Query),("page"=Option<u64>,Query),("per_page"=Option<u64>,Query)), responses((status=200,description="Daftar riwayat pembayaran; siswa hanya melihat miliknya")), security(("bearer_auth"=[])))]
     pub async fn payments_list() {}
     #[utoipa::path(post, path="/api/payments", tag="admin", request_body=serde_json::Value, responses((status=200,description="Catat pembayaran terverifikasi dan kuitansi")), security(("bearer_auth"=[])))]
     pub async fn payment_create() {}
-    #[utoipa::path(post, path="/api/payments/{payment_id}/decision", tag="admin", params(("payment_id"=u64,Path)), request_body=serde_json::Value, responses((status=200,description="Verifikasi atau tolak pembayaran pending")), security(("bearer_auth"=[])))]
+    #[utoipa::path(post, path="/api/siswa/payments", tag="siswa", tags=["admin"], request_body(content=String, content_type="multipart/form-data", description="Fields: bill_id, amount, payment_method (qris|bank_transfer), note (opsional), proof (file JPG/PNG/WEBP/PDF maks 5MB)"), responses((status=200,description="Kirim pembayaran siswa beserta bukti pembayaran (status pending menunggu persetujuan admin)")), security(("bearer_auth"=[])))]
+    pub async fn siswa_payment_submit() {}
+    #[utoipa::path(get, path="/api/payments/{payment_id}/proof", tag="admin", tags=["kepala_sekolah","siswa"], params(("payment_id"=u64,Path)), responses((status=200,description="Metadata bukti pembayaran")), security(("bearer_auth"=[])))]
+    pub async fn payment_proof_meta() {}
+    #[utoipa::path(post, path="/api/payments/{payment_id}/proof", tag="siswa", tags=["admin"], params(("payment_id"=u64,Path)), request_body(content=String, content_type="multipart/form-data", description="Fields: proof (file JPG/PNG/WEBP/PDF maks 5MB), note (opsional)"), responses((status=200,description="Unggah atau ganti bukti pembayaran pada transaksi pending")), security(("bearer_auth"=[])))]
+    pub async fn payment_proof_upload() {}
+    #[utoipa::path(get, path="/api/payments/{payment_id}/proof/file", tag="admin", tags=["kepala_sekolah","siswa"], params(("payment_id"=u64,Path)), responses((status=200,description="Unduh/tampilkan file bukti pembayaran")), security(("bearer_auth"=[])))]
+    pub async fn payment_proof_file() {}
+    #[utoipa::path(post, path="/api/payments/{payment_id}/decision", tag="admin", params(("payment_id"=u64,Path)), request_body=serde_json::Value, responses((status=200,description="Setujui (verified/approved) atau tolak (rejected) pembayaran pending")), security(("bearer_auth"=[])))]
     pub async fn payment_decision() {}
     #[utoipa::path(get, path="/api/bills/{bill_id}/receipt", tag="admin", tags=["kepala_sekolah","siswa"], params(("bill_id"=u64,Path)), responses((status=200,description="Data kuitansi pembayaran")), security(("bearer_auth"=[])))]
     pub async fn receipt() {}
@@ -89,8 +103,11 @@ mod role_docs {
     paths(login, me, pay_bill, submit_budget, decide_budget,
         dashboard::summary, dashboard::cashflow, dashboard::budget_realization,
         dashboard::budget_queue, dashboard::recent_transactions, dashboard::active_arrears, dashboard::audit_logs,
+        role_docs::payment_methods_list, role_docs::payment_methods_update,
         role_docs::payment_summary, role_docs::bills_list, role_docs::bill_detail, role_docs::bills_bulk,
-        role_docs::payments_list, role_docs::payment_create, role_docs::payment_decision, role_docs::receipt,
+        role_docs::payments_list, role_docs::payment_create, role_docs::siswa_payment_submit,
+        role_docs::payment_proof_meta, role_docs::payment_proof_upload, role_docs::payment_proof_file,
+        role_docs::payment_decision, role_docs::receipt,
         role_docs::students_list, role_docs::classes_list, role_docs::siswa_summary,
         role_docs::cash_summary, role_docs::categories,
         role_docs::cash_transactions, role_docs::cash_transaction_create, role_docs::proof,
@@ -136,6 +153,7 @@ pub fn router(state: AppState) -> Router {
         .route("/budgets/{budget_id}/decision", post(decide_budget))
         .merge(admin_users::router())
         .merge(dashboard::router())
+        .merge(payment_channels::router())
         .merge(payments::router())
         .merge(cash::router())
         .merge(budgets::router())
@@ -269,19 +287,25 @@ async fn me(
 #[derive(Deserialize, ToSchema)]
 pub struct PaymentRequest {
     pub amount: Decimal,
+    /// Metode pembayaran: qris atau bank_transfer (rekening_sekolah) untuk siswa; admin juga dapat memakai cash.
+    pub payment_method: Option<String>,
+    pub proof_url: Option<String>,
+    pub note: Option<String>,
 }
 #[derive(Serialize, ToSchema)]
 pub struct PaymentResponse {
     pub payment_id: u64,
     pub bill_id: u64,
     pub amount: Decimal,
+    pub payment_method: String,
     pub status: String,
+    pub proof_url: Option<String>,
     pub remaining: Decimal,
 }
 
 #[utoipa::path(post, path = "/bills/{bill_id}/payments", tag = "siswa", tags = ["admin"],
     params(("bill_id" = u64, Path, description = "ID tagihan SPP")), request_body = PaymentRequest,
-    responses((status = 200, description = "Pembayaran tercatat dengan status pending", body = PaymentResponse), (status = 400, description = "Nominal tidak valid", body = ErrorBody), (status = 401, description = "Token tidak valid", body = ErrorBody), (status = 403, description = "Siswa hanya dapat membayar tagihannya sendiri", body = ErrorBody), (status = 404, description = "Tagihan tidak ditemukan", body = ErrorBody), (status = 409, description = "Nominal melebihi sisa tagihan", body = ErrorBody)), security(("bearer_auth" = [])))]
+    responses((status = 200, description = "Pembayaran tercatat dengan status pending", body = PaymentResponse), (status = 400, description = "Nominal atau metode tidak valid", body = ErrorBody), (status = 401, description = "Token tidak valid", body = ErrorBody), (status = 403, description = "Siswa hanya dapat membayar tagihannya sendiri", body = ErrorBody), (status = 404, description = "Tagihan tidak ditemukan", body = ErrorBody), (status = 409, description = "Nominal melebihi sisa tagihan", body = ErrorBody)), security(("bearer_auth" = [])))]
 async fn pay_bill(
     State(state): State<AppState>,
     user: AuthUser,
@@ -290,7 +314,45 @@ async fn pay_bill(
 ) -> Result<Json<PaymentResponse>, ApiError> {
     user.require(&[Role::Siswa, Role::Admin])?;
     positive(&req.amount)?;
+    let method = match (user.role, req.payment_method.as_deref()) {
+        (Role::Siswa, Some(raw)) if !raw.trim().is_empty() => {
+            payment_channels::normalize_student_method(raw)?
+        }
+        (Role::Siswa, _) => "qris",
+        (_, Some(raw)) if !raw.trim().is_empty() => payment_channels::normalize_admin_method(raw)?,
+        (_, _) => "cash",
+    };
+    let note = req
+        .note
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .map(str::to_owned);
+    if note.as_deref().is_some_and(|n| n.chars().count() > 255) {
+        return Err(ApiError::Invalid(
+            "note must be at most 255 characters".into(),
+        ));
+    }
+    let proof_url = req
+        .proof_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned);
+
     let mut tx = state.pool.begin().await?;
+    if method == "qris" || method == "bank_transfer" {
+        let active: Option<bool> =
+            sqlx::query_scalar("SELECT is_active FROM payment_channels WHERE method=?")
+                .bind(method)
+                .fetch_optional(&mut *tx)
+                .await?;
+        if active != Some(true) {
+            return Err(ApiError::Invalid(
+                "selected payment method is currently unavailable".into(),
+            ));
+        }
+    }
     let bill = sqlx::query_as::<_, (u64, Decimal)>(
         "SELECT b.student_id, b.amount FROM bills b WHERE b.bill_id=? FOR UPDATE",
     )
@@ -322,10 +384,13 @@ async fn pay_bill(
         ));
     }
     let result = sqlx::query(
-        "INSERT INTO payments (bill_id,amount,status,created_by) VALUES (?,?,'pending',?)",
+        "INSERT INTO payments (bill_id,amount,payment_method,status,note,proof_url,created_by) VALUES (?,?,?,'pending',?,?,?)",
     )
     .bind(bill_id)
     .bind(req.amount)
+    .bind(method)
+    .bind(&note)
+    .bind(&proof_url)
     .bind(user.id)
     .execute(&mut *tx)
     .await?;
@@ -335,7 +400,7 @@ async fn pay_bill(
         "payment.created",
         "payment",
         result.last_insert_id(),
-        json!({"after": {"bill_id": bill_id, "amount": req.amount, "status": "pending", "remaining": remaining - req.amount}}),
+        json!({"after": {"bill_id": bill_id, "amount": req.amount, "payment_method": method, "status": "pending", "proof_url": proof_url, "note": note, "remaining": remaining - req.amount}}),
     )
     .await?;
     tx.commit().await?;
@@ -343,7 +408,9 @@ async fn pay_bill(
         payment_id: result.last_insert_id(),
         bill_id,
         amount: req.amount,
+        payment_method: method.into(),
         status: "pending".into(),
+        proof_url,
         remaining: remaining - req.amount,
     }))
 }

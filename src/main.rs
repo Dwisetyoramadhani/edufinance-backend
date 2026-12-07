@@ -20,9 +20,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .max_connections(10)
         .connect(&config.database_url)
         .await?;
+    tokio::fs::create_dir_all(&config.upload_dir).await?;
     let app = app::router(AppState {
         pool,
         jwt_secret: config.jwt_secret,
+        upload_dir: config.upload_dir,
     });
     let listener = tokio::net::TcpListener::bind(config.bind_addr).await?;
     axum::serve(listener, app).await?;

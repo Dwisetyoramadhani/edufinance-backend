@@ -127,6 +127,8 @@ pub struct SiswaSummary {
     pub class_name: String,
     pub total_bills_amount: Decimal,
     pub total_paid_amount: Decimal,
+    pub pending_amount: Decimal,
+    pub pending_payments_count: u64,
     pub total_remaining_amount: Decimal,
     pub active_bills_count: u64,
     pub overdue_bills_count: u64,
@@ -169,6 +171,15 @@ async fn siswa_summary(
     .fetch_one(&s.pool)
     .await?;
 
+    let (pending_amount, pending_payments_count): (Decimal, u64) = sqlx::query_as(
+        "SELECT COALESCE(SUM(p.amount),0),CAST(COUNT(*) AS UNSIGNED) \
+         FROM payments p JOIN bills b ON b.bill_id=p.bill_id \
+         WHERE b.student_id=? AND p.status='pending'",
+    )
+    .bind(student.0)
+    .fetch_one(&s.pool)
+    .await?;
+
     let last_payment: Option<(Decimal, NaiveDateTime)> = sqlx::query_as(
         "SELECT p.amount,p.payment_date \
          FROM payments p JOIN bills b ON b.bill_id=p.bill_id \
@@ -186,6 +197,8 @@ async fn siswa_summary(
         class_name: student.3,
         total_bills_amount: total_bills,
         total_paid_amount: total_paid,
+        pending_amount,
+        pending_payments_count,
         total_remaining_amount: (total_bills - total_paid).max(Decimal::ZERO),
         active_bills_count: active_count,
         overdue_bills_count: overdue_count,
