@@ -7,4 +7,5 @@ pub(crate) mod dashboard;
 pub(crate) mod payment_channels;
 pub(crate) mod payments;
 pub(crate) mod reports;
+pub(crate) mod staff;
 pub(crate) mod students;

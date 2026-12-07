@@ -18,12 +18,20 @@ INSERT IGNORE INTO users (username, password_hash, role, is_root_admin, is_activ
 ('demo.siswa02', '$argon2id$v=19$m=19456,t=2,p=1$wJNngoYolh28+HGSV6C2zQ$hH58mOJ0fRILTux3qxtYK+mH/m/cKSf5b+UNwASOd3U', 'siswa', FALSE, TRUE),
 ('demo.siswa03', '$argon2id$v=19$m=19456,t=2,p=1$wJNngoYolh28+HGSV6C2zQ$hH58mOJ0fRILTux3qxtYK+mH/m/cKSf5b+UNwASOd3U', 'siswa', FALSE, TRUE);
 
-INSERT IGNORE INTO students (user_id, nisn, name, class)
-SELECT user_id, '0000000001', 'Siswa Demo Satu', 'X-A' FROM users WHERE username = 'demo.siswa01';
-INSERT IGNORE INTO students (user_id, nisn, name, class)
-SELECT user_id, '0000000002', 'Siswa Demo Dua', 'X-A' FROM users WHERE username = 'demo.siswa02';
-INSERT IGNORE INTO students (user_id, nisn, name, class)
-SELECT user_id, '0000000003', 'Siswa Demo Tiga', 'X-B' FROM users WHERE username = 'demo.siswa03';
+UPDATE users SET full_name = 'Administrator Utama', position = 'Operator Keuangan' WHERE username = 'demo.root' AND full_name IS NULL;
+UPDATE users SET full_name = 'Siti Rahmawati, S.E.', position = 'Bendahara Sekolah', nip = '198405122010012014' WHERE username = 'demo.admin' AND full_name IS NULL;
+UPDATE users SET full_name = 'Drs. H. Supriyadi, M.Pd.', position = 'Kepala Sekolah', nip = '196805121995121001' WHERE username = 'demo.kepsek' AND full_name IS NULL;
+
+INSERT IGNORE INTO students (user_id, nisn, name, class, major)
+SELECT user_id, '0000000001', 'Siswa Demo Satu', 'X-A', 'Rekayasa Perangkat Lunak' FROM users WHERE username = 'demo.siswa01';
+INSERT IGNORE INTO students (user_id, nisn, name, class, major)
+SELECT user_id, '0000000002', 'Siswa Demo Dua', 'X-A', 'Teknik Komputer & Jaringan' FROM users WHERE username = 'demo.siswa02';
+INSERT IGNORE INTO students (user_id, nisn, name, class, major)
+SELECT user_id, '0000000003', 'Siswa Demo Tiga', 'X-B', 'Akuntansi & Keuangan Lembaga' FROM users WHERE username = 'demo.siswa03';
+
+UPDATE students SET major = 'Rekayasa Perangkat Lunak' WHERE nisn = '0000000001' AND major = '';
+UPDATE students SET major = 'Teknik Komputer & Jaringan' WHERE nisn = '0000000002' AND major = '';
+UPDATE students SET major = 'Akuntansi & Keuangan Lembaga' WHERE nisn = '0000000003' AND major = '';
 
 -- Example SPP bills for May 2026: paid, installment, and overdue.
 INSERT IGNORE INTO bills (student_id, bill_type, period, amount, due_date)

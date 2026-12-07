@@ -53,6 +53,8 @@ pub fn router() -> Router<AppState> {
 pub struct BillListQuery {
     pub search: Option<String>,
     pub period: Option<String>,
+    #[serde(alias = "jurusan")]
+    pub major: Option<String>,
     pub status: Option<String>,
     pub page: Option<u64>,
     pub per_page: Option<u64>,
@@ -221,6 +223,7 @@ pub struct BillListItem {
     pub nisn: String,
     pub student_name: String,
     pub class_name: String,
+    pub major: String,
     pub bill_type: String,
     pub period: String,
     pub due_date: NaiveDate,
@@ -255,7 +258,7 @@ async fn list_bills(
         "SELECT CAST(COUNT(*) AS UNSIGNED) FROM bills b JOIN students st ON st.student_id=b.student_id WHERE 1=1",
     );
     let mut rows = QueryBuilder::<MySql>::new(
-        "SELECT b.bill_id,b.student_id,st.nisn,st.name student_name,st.class class_name,b.bill_type,b.period,b.due_date,p.last_payment_date,b.amount,COALESCE(p.paid_amount,0) paid_amount,COALESCE(pp.pending_amount,0) pending_amount,b.amount-COALESCE(p.paid_amount,0) remaining_amount,CASE WHEN b.amount<=COALESCE(p.paid_amount,0) THEN 'paid' WHEN b.due_date<CURDATE() THEN 'overdue' ELSE 'installment' END status,EXISTS(SELECT 1 FROM payments rp WHERE rp.bill_id=b.bill_id AND rp.status='verified') has_receipt,EXISTS(SELECT 1 FROM payments rp2 WHERE rp2.bill_id=b.bill_id AND rp2.status='pending') has_pending_payment FROM bills b JOIN students st ON st.student_id=b.student_id LEFT JOIN (SELECT bill_id,SUM(amount) paid_amount,MAX(payment_date) last_payment_date FROM payments WHERE status='verified' GROUP BY bill_id) p ON p.bill_id=b.bill_id LEFT JOIN (SELECT bill_id,SUM(amount) pending_amount FROM payments WHERE status='pending' GROUP BY bill_id) pp ON pp.bill_id=b.bill_id WHERE 1=1",
+        "SELECT b.bill_id,b.student_id,st.nisn,st.name student_name,st.class class_name,st.major,b.bill_type,b.period,b.due_date,p.last_payment_date,b.amount,COALESCE(p.paid_amount,0) paid_amount,COALESCE(pp.pending_amount,0) pending_amount,b.amount-COALESCE(p.paid_amount,0) remaining_amount,CASE WHEN b.amount<=COALESCE(p.paid_amount,0) THEN 'paid' WHEN b.due_date<CURDATE() THEN 'overdue' ELSE 'installment' END status,EXISTS(SELECT 1 FROM payments rp WHERE rp.bill_id=b.bill_id AND rp.status='verified') has_receipt,EXISTS(SELECT 1 FROM payments rp2 WHERE rp2.bill_id=b.bill_id AND rp2.status='pending') has_pending_payment FROM bills b JOIN students st ON st.student_id=b.student_id LEFT JOIN (SELECT bill_id,SUM(amount) paid_amount,MAX(payment_date) last_payment_date FROM payments WHERE status='verified' GROUP BY bill_id) p ON p.bill_id=b.bill_id LEFT JOIN (SELECT bill_id,SUM(amount) pending_amount FROM payments WHERE status='pending' GROUP BY bill_id) pp ON pp.bill_id=b.bill_id WHERE 1=1",
     );
     if u.role == Role::Siswa {
         let sid: Option<u64> =
@@ -274,20 +277,33 @@ async fn list_bills(
             .push_bind(like.clone())
             .push(" OR st.nisn LIKE ")
             .push_bind(like.clone())
+            .push(" OR st.class LIKE ")
+            .push_bind(like.clone())
+            .push(" OR st.major LIKE ")
+            .push_bind(like.clone())
+            .push(" OR b.bill_type LIKE ")
+            .push_bind(like.clone())
+            .push(")");
+        rows.push(" AND (st.name LIKE ")
+            .push_bind(like.clone())
+            .push(" OR st.nisn LIKE ")
+            .push_bind(like.clone())
+            .push(" OR st.class LIKE ")
+            .push_bind(like.clone())
+            .push(" OR st.major LIKE ")
+            .push_bind(like.clone())
             .push(" OR b.bill_type LIKE ")
             .push_bind(like)
             .push(")");
-        rows.push(" AND (st.name LIKE ")
-            .push_bind(format!("%{}%", x.trim()))
-            .push(" OR st.nisn LIKE ")
-            .push_bind(format!("%{}%", x.trim()))
-            .push(" OR b.bill_type LIKE ")
-            .push_bind(format!("%{}%", x.trim()))
-            .push(")");
     }
-    if let Some(p) = q.period.as_deref() {
+    if let Some(p) = q.period.as_deref().filter(|x| !x.trim().is_empty() && *x != "all") {
         count.push(" AND b.period=").push_bind(p);
         rows.push(" AND b.period=").push_bind(p);
+    }
+    if let Some(m) = q.major.as_deref().filter(|x| !x.trim().is_empty() && *x != "all") {
+        let trimmed = m.trim();
+        count.push(" AND st.major=").push_bind(trimmed);
+        rows.push(" AND st.major=").push_bind(trimmed);
     }
     if let Some(st) = q.status.as_deref().filter(|x| *x != "all") {
         let condition = match st {
@@ -346,6 +362,7 @@ pub struct BillDetail {
     pub nisn: String,
     pub student_name: String,
     pub class_name: String,
+    pub major: String,
     pub bill_type: String,
     pub total_amount: Decimal,
     pub paid_amount: Decimal,
@@ -361,7 +378,14 @@ async fn bill_detail(
 ) -> Result<Json<BillDetail>, ApiError> {
     can_read(&u)?;
     let mut tx = s.pool.begin().await?;
-    let bill=sqlx::query_as::<_,(u64,String,String,String,String,Decimal,NaiveDate)>("SELECT st.student_id,st.nisn,st.name,st.class,b.bill_type,b.amount,b.due_date FROM bills b JOIN students st ON st.student_id=b.student_id WHERE b.bill_id=?").bind(id).fetch_optional(&mut *tx).await?.ok_or(ApiError::NotFound)?;
+    let bill = sqlx::query_as::<_, (u64, String, String, String, String, String, Decimal, NaiveDate)>(
+        "SELECT st.student_id,st.nisn,st.name,st.class,st.major,b.bill_type,b.amount,b.due_date \
+         FROM bills b JOIN students st ON st.student_id=b.student_id WHERE b.bill_id=?",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(ApiError::NotFound)?;
     if u.role == Role::Siswa {
         let uid: Option<u64> =
             sqlx::query_scalar("SELECT user_id FROM students WHERE student_id=?")
@@ -395,9 +419,9 @@ async fn bill_detail(
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;
-    let status = if paid >= bill.5 {
+    let status = if paid >= bill.6 {
         "paid"
-    } else if bill.6 < chrono::Utc::now().date_naive() {
+    } else if bill.7 < chrono::Utc::now().date_naive() {
         "overdue"
     } else {
         "installment"
@@ -407,11 +431,12 @@ async fn bill_detail(
         nisn: bill.1,
         student_name: bill.2,
         class_name: bill.3,
-        bill_type: bill.4,
-        total_amount: bill.5,
+        major: bill.4,
+        bill_type: bill.5,
+        total_amount: bill.6,
         paid_amount: paid,
         pending_amount: pending,
-        remaining_amount: bill.5 - paid,
+        remaining_amount: bill.6 - paid,
         status: status.into(),
         payment_history: hist,
     }))
@@ -419,6 +444,8 @@ async fn bill_detail(
 #[derive(Deserialize)]
 pub struct BulkBillRequest {
     pub class_filter: Option<String>,
+    #[serde(alias = "jurusan_filter")]
+    pub major_filter: Option<String>,
     pub bill_type: String,
     pub amount: Decimal,
     pub due_date: NaiveDate,
@@ -441,16 +468,30 @@ async fn bulk_bills(
         return Err(ApiError::Invalid("bill_type is required".into()));
     }
     let mut tx = s.pool.begin().await?;
-    let students: Vec<u64> = if let Some(c) = q.class_filter.as_deref() {
-        sqlx::query_scalar("SELECT student_id FROM students WHERE class=? ORDER BY student_id")
-            .bind(c)
-            .fetch_all(&mut *tx)
-            .await?
-    } else {
-        sqlx::query_scalar("SELECT student_id FROM students ORDER BY student_id")
-            .fetch_all(&mut *tx)
-            .await?
-    };
+    let mut student_query =
+        QueryBuilder::<MySql>::new("SELECT student_id FROM students WHERE 1=1");
+    if let Some(c) = q
+        .class_filter
+        .as_deref()
+        .map(str::trim)
+        .filter(|x| !x.is_empty() && *x != "all")
+    {
+        student_query.push(" AND class=").push_bind(c);
+    }
+    if let Some(m) = q
+        .major_filter
+        .as_deref()
+        .map(str::trim)
+        .filter(|x| !x.is_empty() && *x != "all")
+    {
+        student_query.push(" AND major=").push_bind(m);
+    }
+    student_query.push(" ORDER BY student_id");
+    let students: Vec<u64> = student_query
+        .build_query_scalar()
+        .fetch_all(&mut *tx)
+        .await?;
+    let total_targets = students.len() as u64;
     let mut created = 0;
     for sid in students {
         let r=sqlx::query("INSERT IGNORE INTO bills(student_id,bill_type,period,amount,due_date) VALUES (?,?,?,?,?)").bind(sid).bind(q.bill_type.trim()).bind(&q.period).bind(q.amount).bind(q.due_date).execute(&mut *tx).await?;
@@ -466,29 +507,13 @@ async fn bulk_bills(
             ).await?;
         }
     }
-    let skipped = students_count(&mut tx, &q).await?.saturating_sub(created);
-    audit(&mut tx,u.id,"bills.bulk_created","bill",0,json!({"period":q.period,"bill_type":q.bill_type,"amount":q.amount,"class_filter":q.class_filter,"created_count":created,"skipped_count":skipped})).await?;
+    let skipped = total_targets.saturating_sub(created);
+    audit(&mut tx,u.id,"bills.bulk_created","bill",0,json!({"period":q.period,"bill_type":q.bill_type,"amount":q.amount,"class_filter":q.class_filter,"major_filter":q.major_filter,"created_count":created,"skipped_count":skipped})).await?;
     tx.commit().await?;
     Ok(Json(BulkBillResponse {
         created_count: created,
         skipped_count: skipped,
     }))
-}
-async fn students_count(
-    tx: &mut Transaction<'_, MySql>,
-    q: &BulkBillRequest,
-) -> Result<u64, ApiError> {
-    let n: i64 = if let Some(c) = q.class_filter.as_deref() {
-        sqlx::query_scalar("SELECT COUNT(*) FROM students WHERE class=?")
-            .bind(c)
-            .fetch_one(&mut **tx)
-            .await?
-    } else {
-        sqlx::query_scalar("SELECT COUNT(*) FROM students")
-            .fetch_one(&mut **tx)
-            .await?
-    };
-    Ok(n.max(0) as u64)
 }
 fn valid_period(p: &str) -> Result<(), ApiError> {
     NaiveDate::parse_from_str(&format!("{p}-01"), "%Y-%m-%d")
@@ -1144,6 +1169,7 @@ pub struct PaymentListItem {
     pub nisn: String,
     pub student_name: String,
     pub class_name: String,
+    pub major: String,
     pub amount: Decimal,
     pub payment_method: String,
     pub payment_date: NaiveDateTime,
@@ -1176,7 +1202,7 @@ async fn list_payments(
     );
     let mut rows = QueryBuilder::<MySql>::new(
         "SELECT p.payment_id,p.receipt_code,p.bill_id,b.bill_type,b.period,st.student_id,st.nisn,\
-         st.name student_name,st.class class_name,p.amount,p.payment_method,p.payment_date,p.status,p.note,\
+         st.name student_name,st.class class_name,st.major,p.amount,p.payment_method,p.payment_date,p.status,p.note,\
          p.proof_url,(p.proof_url IS NOT NULL OR p.proof_file_path IS NOT NULL) has_proof,\
          b.amount bill_amount,\
          b.amount-COALESCE(vp.verified_paid,0) remaining_amount,\
@@ -1496,6 +1522,7 @@ pub struct Receipt {
     pub student_name: String,
     pub nisn: String,
     pub class_name: String,
+    pub major: String,
     pub amount: Decimal,
     pub payment_method: String,
     pub payment_date: NaiveDateTime,
@@ -1520,9 +1547,10 @@ async fn receipt(
             NaiveDateTime,
             String,
             String,
+            String,
         ),
     >(
-        "SELECT p.payment_id,p.bill_id,COALESCE(p.receipt_code,''),st.name,st.nisn,p.amount,p.payment_method,p.payment_date,st.class,b.bill_type \
+        "SELECT p.payment_id,p.bill_id,COALESCE(p.receipt_code,''),st.name,st.nisn,p.amount,p.payment_method,p.payment_date,st.class,st.major,b.bill_type \
          FROM payments p JOIN bills b ON b.bill_id=p.bill_id JOIN students st ON st.student_id=b.student_id \
          WHERE p.bill_id=? AND p.status='verified' ORDER BY p.payment_date DESC,p.payment_id DESC LIMIT 1",
     )
@@ -1551,6 +1579,7 @@ async fn receipt(
         payment_method: r.6,
         payment_date: r.7,
         class_name: r.8,
-        bill_type: r.9,
+        major: r.9,
+        bill_type: r.10,
     }))
 }

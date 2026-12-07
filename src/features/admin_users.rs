@@ -8,7 +8,7 @@ use axum::{
     extract::{Path, State},
     routing::{get, patch},
 };
-use chrono::NaiveDateTime;
+use chrono::{DateTime, Utc};
 use rand_core::OsRng;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -24,9 +24,12 @@ pub fn router() -> Router<AppState> {
 pub struct AdminAccount {
     pub user_id: u64,
     pub username: String,
+    pub full_name: Option<String>,
+    pub position: Option<String>,
+    pub nip: Option<String>,
     pub is_root_admin: bool,
     pub is_active: bool,
-    pub created_at: NaiveDateTime,
+    pub created_at: DateTime<Utc>,
 }
 
 async fn list_admins(
@@ -35,7 +38,7 @@ async fn list_admins(
 ) -> Result<Json<Vec<AdminAccount>>, ApiError> {
     actor.require_root_admin()?;
     let admins = sqlx::query_as::<_, AdminAccount>(
-        "SELECT user_id,username,is_root_admin,is_active,created_at \
+        "SELECT user_id,username,full_name,position,nip,is_root_admin,is_active,created_at \
          FROM users WHERE role='admin' ORDER BY is_root_admin DESC,username",
     )
     .fetch_all(&state.pool)
@@ -133,7 +136,7 @@ async fn update_admin(
     let password_hash = request.password.as_deref().map(hash_password).transpose()?;
     let mut tx = state.pool.begin().await?;
     let before = sqlx::query_as::<_, AdminAccount>(
-        "SELECT user_id,username,is_root_admin,is_active,created_at FROM users \
+        "SELECT user_id,username,full_name,position,nip,is_root_admin,is_active,created_at FROM users \
          WHERE user_id=? AND role='admin' AND is_root_admin=FALSE FOR UPDATE",
     )
     .bind(user_id)
@@ -158,6 +161,9 @@ async fn update_admin(
     let after = AdminAccount {
         user_id: before.user_id,
         username: next_username.to_owned(),
+        full_name: before.full_name,
+        position: before.position,
+        nip: before.nip,
         is_root_admin: before.is_root_admin,
         is_active: next_active,
         created_at: before.created_at,

@@ -70,14 +70,15 @@ async fn export(
             }
         }
         "arrears" => {
-            let rows=sqlx::query("SELECT st.nisn,st.name,st.class,b.bill_type,b.period,b.amount-COALESCE(p.paid,0) remaining,b.due_date FROM bills b JOIN students st ON st.student_id=b.student_id LEFT JOIN (SELECT bill_id,SUM(amount) paid FROM payments WHERE status='verified' GROUP BY bill_id) p ON p.bill_id=b.bill_id WHERE b.amount>COALESCE(p.paid,0) AND b.due_date<CURDATE() ORDER BY b.due_date").fetch_all(&s.pool).await?;
-            lines.push("NIS | Student | Class | Bill | Period | Remaining | Due".into());
+            let rows=sqlx::query("SELECT st.nisn,st.name,st.class,st.major,b.bill_type,b.period,b.amount-COALESCE(p.paid,0) remaining,b.due_date FROM bills b JOIN students st ON st.student_id=b.student_id LEFT JOIN (SELECT bill_id,SUM(amount) paid FROM payments WHERE status='verified' GROUP BY bill_id) p ON p.bill_id=b.bill_id WHERE b.amount>COALESCE(p.paid,0) AND b.due_date<CURDATE() ORDER BY b.due_date").fetch_all(&s.pool).await?;
+            lines.push("NIS | Student | Class | Major | Bill | Period | Remaining | Due".into());
             for r in rows {
                 lines.push(format!(
-                    "{} | {} | {} | {} | {} | {} | {}",
+                    "{} | {} | {} | {} | {} | {} | {} | {}",
                     r.try_get::<String, _>("nisn")?,
                     r.try_get::<String, _>("name")?,
                     r.try_get::<String, _>("class")?,
+                    r.try_get::<String, _>("major")?,
                     r.try_get::<String, _>("bill_type")?,
                     r.try_get::<String, _>("period")?,
                     r.try_get::<rust_decimal::Decimal, _>("remaining")?,

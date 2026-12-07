@@ -276,6 +276,7 @@ pub struct ArrearItem {
     pub bill_id: u64,
     pub student_name: String,
     pub class_name: String,
+    pub major: String,
     pub subtitle: String,
     pub amount: Decimal,
     pub status: String,
@@ -288,7 +289,7 @@ pub(crate) async fn active_arrears(
 ) -> Result<Json<Vec<ArrearItem>>, ApiError> {
     can_view(&u)?;
     let n = q.limit.unwrap_or(3).clamp(1, 100);
-    Ok(Json(sqlx::query_as("SELECT b.bill_id,s.name student_name,s.class class_name,CONCAT(b.bill_type,' · ',b.period) subtitle,b.amount-COALESCE(p.paid,0) amount,IF(b.due_date<CURDATE(),'overdue','installment') status FROM bills b JOIN students s ON s.student_id=b.student_id LEFT JOIN (SELECT bill_id,SUM(amount) paid FROM payments WHERE status='verified' GROUP BY bill_id) p ON p.bill_id=b.bill_id WHERE b.amount>COALESCE(p.paid,0) ORDER BY b.due_date ASC LIMIT ?").bind(n).fetch_all(&s.pool).await?))
+    Ok(Json(sqlx::query_as("SELECT b.bill_id,s.name student_name,s.class class_name,s.major,CONCAT(b.bill_type,' · ',b.period) subtitle,b.amount-COALESCE(p.paid,0) amount,IF(b.due_date<CURDATE(),'overdue','installment') status FROM bills b JOIN students s ON s.student_id=b.student_id LEFT JOIN (SELECT bill_id,SUM(amount) paid FROM payments WHERE status='verified' GROUP BY bill_id) p ON p.bill_id=b.bill_id WHERE b.amount>COALESCE(p.paid,0) ORDER BY b.due_date ASC LIMIT ?").bind(n).fetch_all(&s.pool).await?))
 }
 #[derive(Deserialize)]
 pub struct AuditQuery {

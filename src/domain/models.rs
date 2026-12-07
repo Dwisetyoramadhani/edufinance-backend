@@ -25,6 +25,7 @@ pub struct Student {
     pub nisn: String,
     pub name: String,
     pub class: String,
+    pub major: String,
 }
 #[derive(Debug, Serialize, sqlx::FromRow)]
 pub struct Bill {
